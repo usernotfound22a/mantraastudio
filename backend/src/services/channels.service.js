@@ -6,7 +6,7 @@
  * everything channel-specific, which is why the schema never needs changing
  * when a new channel is added.
  */
-import { selectRows, selectOne, insertRow, updateRows, deleteRows, callRpc } from '../db/supabase.js';
+import { selectRows, selectOne, insertRow, updateRows, deleteRows, callRpc } from '../db/database.js';
 import { AppError } from '../middleware/error.js';
 import { childLogger } from '../config/logger.js';
 

@@ -1,8 +1,8 @@
 /**
- * Executes the analytics and FAQ service queries against a configured Supabase
- * project. Requires a server-only SUPABASE_SECRET_KEY.
+ * Executes the analytics and FAQ service queries against a configured
+ * self-hosted PostgreSQL database. Requires DATABASE_URL.
  */
-import { getAdminClient, selectRows, withSupabaseClient } from '../src/db/supabase.js';
+import { getAdminDb, selectRows, withDbContext } from '../src/db/database.js';
 import {
   resolveRange,
   overview,
@@ -14,7 +14,7 @@ import {
 } from '../src/services/analytics.service.js';
 import { searchFaqs } from '../src/services/faq.service.js';
 
-await withSupabaseClient(getAdminClient(), async () => {
+await withDbContext(getAdminDb(), async () => {
   const [workspace] = await selectRows('workspaces', 'id,name', {}, {
     order: [{ column: 'id', ascending: true }],
     limit: 1,

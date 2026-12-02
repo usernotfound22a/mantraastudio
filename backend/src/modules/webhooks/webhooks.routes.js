@@ -26,7 +26,7 @@ import {
   createAdapterForType,
   createAdapterForChannel,
 } from '../../adapters/index.js';
-import { selectOne } from '../../db/supabase.js';
+import { selectOne } from '../../db/database.js';
 import { findChannelByExternalId } from '../../services/channels.service.js';
 import { ingestInboundMessage } from '../../services/conversation.service.js';
 import { maybeAutoReply } from '../../services/ai.service.js';
@@ -34,16 +34,16 @@ import { AppError, asyncHandler } from '../../middleware/error.js';
 import { env } from '../../config/env.js';
 import { childLogger } from '../../config/logger.js';
 import { getMetaSettings } from '../../services/meta-settings.service.js';
-import { getAdminClient, withSupabaseClient } from '../../db/supabase.js';
+import { getAdminDb, withDbContext } from '../../db/database.js';
 
 const log = childLogger('webhooks');
 
 const router = Router();
 
 // Signed provider webhooks are trusted server-to-server traffic and have no
-// Supabase Auth bearer token. Keep the privileged context limited to this
+// dashboard bearer token. Keep the privileged context limited to this
 // dedicated router; dashboard requests continue through caller-JWT RLS.
-router.use((req, res, next) => withSupabaseClient(getAdminClient(), next));
+router.use((req, res, next) => withDbContext(getAdminDb(), next));
 
 /**
  * Meta signs the body, so we need the EXACT bytes - not the parsed object.

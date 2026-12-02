@@ -1,7 +1,7 @@
 /**
  * End-to-end verification of the public API + outbound webhooks.
  *
- * This drives the real HTTP surface against a configured Supabase project:
+ * This drives the real HTTP surface against a configured PostgreSQL database:
  *   1. log in as the demo user
  *   2. create a scoped API key via the dashboard route
  *   3. call /api/v1 with it, and prove scope enforcement actually blocks
@@ -14,7 +14,15 @@
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { deleteRows, getAdminClient, insertRow, selectOne, withSupabaseClient } from '../src/db/supabase.js';
+import {
+  deleteRows,
+  getAdminDb,
+  insertRow,
+  query,
+  queryAll,
+  selectOne,
+  withDbContext,
+} from '../src/db/database.js';
 import { startWebhookWorker, stopWebhookWorker, processDueDeliveries, signPayload } from '../src/services/webhook.service.js';
 
 const BASE = process.env.API_BASE ?? 'http://localhost:4000';
@@ -227,20 +235,20 @@ try {
     } else {
       // Build a genuine second tenant that the demo seed does not have.
       const slug = `verify-other-${Date.now()}`;
-      const ws = await withSupabaseClient(getAdminClient(), () =>
+      const ws = await withDbContext(getAdminDb(), () =>
         insertRow('workspaces', { name: 'Verify Other Tenant', slug }),
       );
       const otherWsId = ws.id;
       try {
         // Reuse the demo channel (channels are per-workspace, so point at the
         // demo one; the conversation row is what must stay invisible).
-        const ch = await withSupabaseClient(getAdminClient(), () =>
+        const ch = await withDbContext(getAdminDb(), () =>
           selectOne('channels', 'id', { workspace_id: workspaceId }),
         );
         if (!ch) {
           check('cross-tenant isolation skipped (demo workspace has no channel)', true);
         } else {
-          const convo = await withSupabaseClient(getAdminClient(), () =>
+          const convo = await withDbContext(getAdminDb(), () =>
             insertRow('conversations', {
               workspace_id: otherWsId,
               channel_id: ch.id,
@@ -267,7 +275,7 @@ try {
         }
       } finally {
         // ON DELETE CASCADE removes the conversation; drop the workspace too.
-        await withSupabaseClient(getAdminClient(), async () => {
+        await withDbContext(getAdminDb(), async () => {
           await deleteRows('workspaces', { id: otherWsId }).catch(() => {});
           await deleteRows('api_keys', { name: 'verify-isolation' }).catch(() => {});
         });
@@ -276,10 +284,13 @@ try {
 } finally {
   stopWebhookWorker();
   await new Promise((resolve) => server.close(resolve));
-  await withSupabaseClient(getAdminClient(), async () => {
-    const client = getAdminClient();
-    try { await client.from('api_keys').delete().like('name', 'verify-%'); } catch {}
-    try { await client.from('webhook_endpoints').delete().like('description', '%verify%'); } catch {}
+  await withDbContext(getAdminDb(), async () => {
+    await deleteRows('webhook_endpoints', { description: ['verify', 'always fails'] }).catch(() => {});
+    await query('DELETE FROM api_keys WHERE name LIKE $1', ['verify-%']);
+    const endpoints = await queryAll('SELECT id FROM webhook_endpoints WHERE description LIKE $1', ['%verify%']);
+    if (endpoints.length) {
+      await query('DELETE FROM webhook_endpoints WHERE description LIKE $1', ['%verify%']);
+    }
   });
 }
 

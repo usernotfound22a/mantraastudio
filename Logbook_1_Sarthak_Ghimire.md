@@ -48,14 +48,14 @@ To understand the position of Mantraa Studio, five existing customer support pla
 - **Zendesk** provides broad service workflows, governance, AI agents, and voice support. Mantraa Studio has a narrower scope, but this allows the project to concentrate on the core research problem: reducing scattered conversations while keeping human agents in control of uncertain or urgent cases.
 - **Freshdesk** offers a wide omnichannel help-desk environment. Mantraa Studio differs by being a smaller, modular system where new channels are added through adapters, channel secrets are kept on the server, and the dashboard can show AI confidence, handover reasons, and knowledge gaps.
 - **HubSpot Service Hub** connects support with CRM, sales, and marketing data. Mantraa Studio does not depend on a full CRM suite. Its differentiator is that support data, FAQ retrieval, analytics, and role-based workspace access are implemented around the research requirements rather than around a commercial sales platform.
-- **Crisp** is close to Mantraa Studio in its use of website chat and a shared inbox. However, Mantraa Studio places stronger emphasis on technical controls: Supabase Auth, row-level security, workspace isolation, signed webhooks, role checks, widget-key rotation, and encrypted channel credentials.
+- **Crisp** is close to Mantraa Studio in its use of website chat and a shared inbox. However, Mantraa Studio places stronger emphasis on technical controls: custom JWT authentication, backend workspace authorization, workspace isolation, signed webhooks, role checks, widget-key rotation, and encrypted channel credentials.
 
 ### Main Differences Summary
 
 - **Scope:** Mantraa Studio focuses on Messenger, Instagram, and website chat instead of trying to match every enterprise support channel.
 - **AI approach:** The assistant uses FAQ-based retrieval, a confidence gate, human handover, and unanswered-question tracking so that low-confidence answers are not silently sent as facts.
 - **Architecture:** Channels are handled through adapters, making the system modular and easier to extend for a research prototype.
-- **Security and privacy:** Data access is workspace-scoped with Supabase RLS; webhook signatures, hidden channel secrets, role-based routes, and widget-key rotation are part of the design.
+- **Security and privacy:** Data access is workspace-scoped with backend authorization checks; webhook signatures, hidden channel secrets, role-based routes, and widget-key rotation are part of the design.
 - **Deployment and purpose:** Mantraa Studio is a deployable FYP application built for evaluation and explanation, not a large commercial SaaS platform.
 
 ## Goals

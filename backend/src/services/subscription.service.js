@@ -5,7 +5,7 @@
  * the running usage. Plan *definitions* (names, prices) live in code -
  * see PLAN_CATALOG - because the Stripe price IDs come from the environment.
  */
-import { selectRows, selectOne, callRpc } from '../db/supabase.js';
+import { selectRows, selectOne, callRpc } from '../db/database.js';
 import { AppError } from '../middleware/error.js';
 import { env } from '../config/env.js';
 

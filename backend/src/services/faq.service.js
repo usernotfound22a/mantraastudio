@@ -15,7 +15,7 @@
  * If you later want embeddings, `searchFaqs()` is the only function to
  * replace - the AI service only sees { faq, score }.
  */
-import { selectRows, callRpc } from '../db/supabase.js';
+import { selectRows, callRpc } from '../db/database.js';
 
 /** Words that carry no retrieval signal. */
 const STOP_WORDS = new Set([

@@ -1,4 +1,4 @@
-import { selectAllRows } from '../db/supabase.js';
+import { selectAllRows } from '../db/database.js';
 import { listMembersOfWorkspace } from './membership.service.js';
 
 export const RANGES = { '7d': 7, '30d': 30, '90d': 90 };

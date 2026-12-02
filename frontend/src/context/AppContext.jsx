@@ -9,10 +9,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { api, tokens, getActiveWorkspaceId, setActiveWorkspaceId } from '../lib/api.js';
+import { api, tokens, getActiveWorkspaceId, setActiveWorkspaceId, API_BASE } from '../lib/api.js';
 import { connect, subscribe, disconnect, clearListeners, on, EVENTS } from '../lib/realtime.js';
-import { supabase } from '../lib/supabase.js';
-import { subscribeToMessageBroadcast } from '../lib/message-broadcast.js';
 
 const AppContext = createContext(null);
 
@@ -88,8 +86,8 @@ export function AppProvider({ children }) {
   useEffect(() => {
     if (!user || !activeWorkspaceId) return undefined;
 
-    return subscribeToMessageBroadcast(activeWorkspaceId, ({ payload }) => {
-      const conversationId = payload?.message?.conversationId;
+    return on(EVENTS.MESSAGE_NEW, ({ message }) => {
+      const conversationId = message?.conversationId;
       queryClient.invalidateQueries({ queryKey: ['conversations', activeWorkspaceId] });
       if (conversationId) {
         queryClient.invalidateQueries({ queryKey: ['messages', conversationId] });
@@ -115,38 +113,19 @@ export function AppProvider({ children }) {
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
-    const siteUrl = (import.meta.env.VITE_SITE_URL || window.location.origin).replace(/\/$/, '');
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: `${siteUrl}/auth/callback` },
-    });
-    if (error) throw error;
+    window.location.assign(`${API_BASE}/auth/google`);
   }, []);
 
   const completeOAuth = useCallback(async () => {
-    const { data } = await supabase.auth.getSession();
-    const session = data?.session;
-    if (!session?.access_token) throw new Error('No OAuth session');
-    let response;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      response = await fetch('/api/auth/oauth', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      if (response.status < 500 || attempt === 1) break;
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
-    if (!response.ok) {
-      const body = await response.json().catch(() => null);
-      throw new Error(body?.error?.message ?? 'Could not complete Google sign-in');
-    }
-    const result = await response.json();
-    // api.post signature? fallback
-    tokens.save({
-      accessToken: session.access_token,
-      refreshToken: session.refresh_token,
-      user: result.user,
-    });
+    const params = new URLSearchParams(window.location.search);
+    const accessToken = params.get('accessToken');
+    const refreshToken = params.get('refreshToken');
+    const error = params.get('error');
+    if (error) throw new Error(error);
+    if (!accessToken || !refreshToken) throw new Error('Missing OAuth tokens');
+
+    tokens.save({ accessToken, refreshToken });
+    const result = await api.get('/auth/me');
     setUser(result.user);
     setWorkspaces(result.workspaces ?? []);
     const first = result.workspaces?.[0]?.id ?? null;
@@ -158,7 +137,7 @@ export function AppProvider({ children }) {
   const signOut = useCallback(() => {
     clearListeners();
     disconnect();
-    supabase.auth.signOut().catch(() => {});
+    api.post('/auth/logout').catch(() => {});
     tokens.clear();
     setActiveWorkspaceId(null);
     setUser(null);

@@ -1,48 +1,131 @@
 /**
- * Validate the checked-in Supabase schema and migration. Applying migrations
- * is delegated to the Supabase CLI so the local source is never treated as a
- * SQL execution interface.
+ * Apply the self-hosted PostgreSQL schema and functions with the pg driver.
+ * `npm run db:migrate` is idempotent; `--fresh` first drops the app tables.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { BACKEND_ROOT } from '../src/config/env.js';
+import { env, BACKEND_ROOT } from '../src/config/env.js';
 
-const root = path.resolve(BACKEND_ROOT, '..');
 const schemaPath = path.join(BACKEND_ROOT, 'src', 'db', 'schema.sql');
-const rlsPath = path.join(BACKEND_ROOT, 'src', 'db', 'rls.sql');
-const migrationDir = path.join(root, 'supabase', 'migrations');
+const functionsPath = path.join(BACKEND_ROOT, 'src', 'db', 'functions.sql');
 
-const schema = (await fs.readFile(schemaPath, 'utf8')) + '\n' + (await fs.readFile(rlsPath, 'utf8').catch(() => ''));
-const migrations = (await fs.readdir(migrationDir))
-  .filter((name) => name.endsWith('.sql'))
-  .sort();
-if (!migrations.length) throw new Error('No Supabase migrations found.');
+const REQUIRED_TABLES = [
+  'webhook_deliveries',
+  'webhook_endpoints',
+  'api_keys',
+  'refresh_tokens',
+  'subscriptions',
+  'unanswered_questions',
+  'message_feedback',
+  'notes',
+  'messages',
+  'conversations',
+  'social_accounts',
+  'channels',
+  'faqs',
+  'workspace_members',
+  'workspaces',
+  'system_settings',
+  'users',
+];
 
-const migration = (await Promise.all(
-  migrations.map((name) => fs.readFile(path.join(migrationDir, name), 'utf8')),
-)).join('\n');
-const tables = [...schema.matchAll(/CREATE TABLE IF NOT EXISTS\s+"?([a-z_]+)"?/gi)].map((match) => match[1]);
-const required = ['users', 'workspaces', 'workspace_members', 'conversations', 'messages'];
-const missing = required.filter((table) => !tables.includes(table));
-const policyTables = [...schema.matchAll(/ALTER TABLE\s+public\.([a-z_]+)\s+ENABLE ROW LEVEL SECURITY/gi)]
-  .map((match) => match[1]);
-const tablesWithoutRls = tables.filter((table) => !policyTables.includes(table));
-const tablesWithPolicies = [...schema.matchAll(/CREATE POLICY\s+\S+\s+ON\s+public\.([a-z_]+)/gi)]
-  .map((match) => match[1]);
-const tablesWithoutPolicies = tables.filter((table) => table !== 'system_settings' && !tablesWithPolicies.includes(table));
-if (missing.length || tablesWithoutRls.length || tablesWithoutPolicies.length) {
-  throw new Error(
-    `Schema validation failed; missing tables: ${missing.join(', ') || 'none'}; tables without RLS: ${tablesWithoutRls.join(', ') || 'none'}; tables without policies: ${tablesWithoutPolicies.join(', ') || 'none'}.`,
-  );
+const REQUIRED_FUNCTIONS = [
+  'bootstrap_workspace',
+  'join_workspace',
+  'increment_subscription_usage',
+  'record_faq_match',
+  'record_faq_miss',
+  'record_unanswered_question',
+  'resolve_api_key',
+  'lookup_widget_channel',
+  'poll_widget_messages',
+  'record_inbound_message',
+  'increment_conversation_ai_messages',
+  'save_meta_settings',
+  'queue_webhook_event',
+];
+
+const checkOnly = process.argv.includes('--check');
+const fresh = process.argv.includes('--fresh');
+
+async function loadSqlFiles() {
+  for (const file of [schemaPath, functionsPath]) {
+    try {
+      await fs.access(file);
+    } catch {
+      throw new Error(`Missing SQL file: ${path.relative(BACKEND_ROOT, file)}`);
+    }
+  }
+  return Promise.all([fs.readFile(schemaPath, 'utf8'), fs.readFile(functionsPath, 'utf8')]);
 }
-for (const table of required) {
-  if (!migration.includes(`"${table}"`)) {
-    throw new Error(`Migration is missing required table ${table}.`);
+
+function validateSql(schemaSql, functionsSql) {
+  const tables = new Set([
+    ...schemaSql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)"?/gi),
+  ].map((match) => match[1]));
+  const functions = new Set([
+    ...functionsSql.matchAll(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?/gi),
+  ].map((match) => match[1]));
+
+  const missingTables = REQUIRED_TABLES.filter((table) => !tables.has(table));
+  const missingFunctions = REQUIRED_FUNCTIONS.filter((name) => !functions.has(name));
+  if (missingTables.length || missingFunctions.length) {
+    throw new Error(
+      `SQL validation failed; missing tables: ${missingTables.join(', ') || 'none'}; ` +
+        `missing functions: ${missingFunctions.join(', ') || 'none'}.`,
+    );
+  }
+  return { tableCount: tables.size, functionCount: functions.size };
+}
+
+async function main() {
+  const [schemaSql, functionsSql] = await loadSqlFiles();
+  const { tableCount, functionCount } = validateSql(schemaSql, functionsSql);
+
+  if (checkOnly) {
+    console.log(
+      `Schema validation passed: ${tableCount} tables in schema.sql, ${functionCount} functions in functions.sql ` +
+        `(${REQUIRED_TABLES.length} tables and ${REQUIRED_FUNCTIONS.length} functions required).`,
+    );
+    return;
+  }
+
+  const { default: pg } = await import('pg');
+  const client = new pg.Client({
+    connectionString: env.DATABASE_URL,
+    ...(env.DATABASE_SSL ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
+
+  try {
+    await client.connect();
+
+    if (fresh) {
+      await client.query('DROP VIEW IF EXISTS public.vw_conversation_metrics CASCADE');
+      for (const table of REQUIRED_TABLES) {
+        await client.query(`DROP TABLE IF EXISTS public.${table} CASCADE`);
+      }
+      console.log(`Dropped the metrics view and ${REQUIRED_TABLES.length} app tables (--fresh).`);
+    }
+
+    await client.query(schemaSql);
+    await client.query(functionsSql);
+    console.log('Applied schema.sql then functions.sql.');
+
+    const { rows } = await client.query(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+    );
+    const present = new Set(rows.map((row) => row.table_name));
+    const missing = REQUIRED_TABLES.filter((table) => !present.has(table));
+    if (missing.length) {
+      throw new Error(`Migration verification failed; missing tables: ${missing.join(', ')}.`);
+    }
+    console.log(`Verified ${present.size} public tables (${REQUIRED_TABLES.length} required tables present).`);
+  } finally {
+    await client.end();
   }
 }
-if (/CREATE\s+FUNCTION\s+.*(?:execute_sql|raw_sql|dynamic_sql)/is.test(migration)) {
-  throw new Error('Migration contains a prohibited arbitrary SQL execution function.');
-}
 
-console.log(`Supabase schema validated: ${tables.length} tables with RLS; ${migrations.length} migration(s) found.`);
-console.log('Apply locally with `npx supabase migration up --local`; link the project before any remote migration.');
+main().catch((error) => {
+  console.error(`\nMigration failed: ${error.message}\n`);
+  process.exitCode = 1;
+});

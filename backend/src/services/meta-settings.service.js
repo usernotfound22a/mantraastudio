@@ -1,5 +1,5 @@
 /** Encrypted, server-wide Meta credentials configured from the admin panel. */
-import { getAdminClient, callRpc } from '../db/supabase.js';
+import { callRpc, selectRows } from '../db/database.js';
 import { env } from '../config/env.js';
 import { childLogger } from '../config/logger.js';
 import { AppError } from '../middleware/error.js';
@@ -22,11 +22,9 @@ export const isMetaConfigured = () => Boolean(current.appId && current.appSecret
 /** Loads encrypted DB values at boot, falling back to environment configuration. */
 export async function loadMetaSettings() {
   try {
-    const { data: rows, error } = await getAdminClient()
-      .from('system_settings')
-      .select('setting_key,setting_value')
-      .in('setting_key', [APP_ID_KEY, APP_SECRET_KEY]);
-    if (error) throw error;
+    const rows = await selectRows('system_settings', 'setting_key,setting_value', {}, {
+      in: { setting_key: [APP_ID_KEY, APP_SECRET_KEY] },
+    });
     const stored = Object.fromEntries(rows.map((row) => [row.setting_key, decryptSecret(row.setting_value)]));
     current = {
       appId: stored[APP_ID_KEY] ?? current.appId,
@@ -56,6 +54,7 @@ export async function saveMetaSettings({ appId, appSecret, updatedBy, workspaceI
     p_workspace_id: workspaceId,
     p_app_id_encrypted: encryptSecret(normalizedAppId),
     p_app_secret_encrypted: encryptSecret(normalizedSecret || current.appSecret),
+    p_user_id: updatedBy ?? null,
   });
 
   current = { appId: normalizedAppId, appSecret: nextSecret };

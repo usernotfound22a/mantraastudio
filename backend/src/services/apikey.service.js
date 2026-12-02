@@ -17,7 +17,7 @@
  *     a message even if it guesses the URL.
  */
 import crypto from 'node:crypto';
-import { insertRow, selectRows, selectOne, updateRows, callRpc } from '../db/supabase.js';
+import { insertRow, selectRows, selectOne, updateRows, callRpc } from '../db/database.js';
 import { AppError } from '../middleware/error.js';
 
 /**
@@ -125,9 +125,10 @@ export async function authenticateApiKey(raw) {
 
   return {
     kind: 'api_key',
+    id: row.id,
     keyId: row.id,
     workspaceId: row.workspace_id,
-    workspaceName: row.workspaces?.name,
+    workspaceName: row.workspace_name ?? row.workspaces?.name ?? null,
     scopes: parseScopes(row.scopes),
   };
 }

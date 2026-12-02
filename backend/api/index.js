@@ -2,7 +2,7 @@ import { createApp } from '../src/app.js';
 import { ensureAdaptersLoaded } from '../src/adapters/factory.js';
 import { loadAiPlugins } from '../src/plugins/ai.loader.js';
 import { loadMetaSettings } from '../src/services/meta-settings.service.js';
-import { pingSupabase } from '../src/db/supabase.js';
+import { pingDatabase } from '../src/db/database.js';
 import { childLogger } from '../src/config/logger.js';
 
 const log = childLogger('vercel-handler');
@@ -12,7 +12,7 @@ let appPromise;
 async function initializeApp() {
   await ensureAdaptersLoaded();
   await loadAiPlugins();
-  await pingSupabase();
+  await pingDatabase();
   await loadMetaSettings();
   return createApp();
 }

@@ -11,18 +11,16 @@
  * customer writes again" live here once, not in three adapters.
  */
 import {
-  getSupabaseClient,
   selectRows,
   selectOne,
   insertRow,
   updateRows,
   callRpc,
-} from '../db/supabase.js';
+} from '../db/database.js';
 import { AppError } from '../middleware/error.js';
 import { childLogger } from '../config/logger.js';
 import { createAdapterForChannel } from '../adapters/factory.js';
 import { emitToWorkspace } from './socket.service.js';
-import { broadcastInboundMessage } from './message-broadcast.service.js';
 import { EVENTS } from './events.js';
 import { incrementUsage } from './subscription.service.js';
 
@@ -102,35 +100,41 @@ export async function listConversations(workspaceId, filters = {}) {
   } = filters;
 
   const limitParam = Math.min(Number(limit) || 30, 100);
-  let request = getSupabaseClient()
-    .from('conversations')
-    .select('*,channels(type,name),users!fk_conv_assignee(full_name,avatar_url)')
-    .eq('workspace_id', workspaceId);
-  if (status) request = request.eq('status', status);
-  if (channelType) request = request.eq('channels.type', channelType);
-  if (assigneeId === 'unassigned') request = request.is('assignee_id', null);
-  else if (assigneeId) request = request.eq('assignee_id', Number(assigneeId));
-  if (unreadOnly) request = request.gt('unread_count', 0);
+  const dbFilters = { workspace_id: workspaceId };
+  if (status) dbFilters.status = status;
+  if (channelType) dbFilters['channels.type'] = channelType;
+  if (assigneeId === 'unassigned') dbFilters.assignee_id = null;
+  else if (assigneeId) dbFilters.assignee_id = Number(assigneeId);
+  const options = {
+    order: [
+      { column: 'last_message_at', ascending: false, nullsFirst: false },
+      { column: 'id', ascending: false },
+    ],
+    limit: limitParam,
+  };
+  if (unreadOnly) options.gt = { unread_count: 0 };
   if (search) {
     const safeSearch = search.replace(/[,%()]/g, '');
-    request = request.or(
-      `contact_name.ilike.%${safeSearch}%,subject.ilike.%${safeSearch}%,last_message_preview.ilike.%${safeSearch}%`,
-    );
+    options.or = `contact_name.ilike.%${safeSearch}%,subject.ilike.%${safeSearch}%,last_message_preview.ilike.%${safeSearch}%`;
   }
   if (cursor) {
     const cursorRow = await selectOne('conversations', 'id,last_message_at', { id: cursor, workspace_id: workspaceId });
     if (cursorRow?.last_message_at) {
       const timestamp = cursorRow.last_message_at;
-      request = request.or(`last_message_at.lt.${timestamp},and(last_message_at.eq.${timestamp},id.lt.${cursor})`);
+      const cursorClause = `or(last_message_at.lt.${timestamp},and(last_message_at.eq.${timestamp},id.lt.${cursor}))`;
+      if (options.or) options.and = [cursorClause];
+      else options.or = cursorClause;
     } else {
-      request = request.is('last_message_at', null).lt('id', cursor);
+      dbFilters.last_message_at = null;
+      options.lt = { ...(options.lt ?? {}), id: cursor };
     }
   }
-  const { data: rawRows, error } = await request
-    .order('last_message_at', { ascending: false, nullsFirst: false })
-    .order('id', { ascending: false })
-    .limit(limitParam);
-  if (error) throw error;
+  const rawRows = await selectRows(
+    'conversations',
+    '*,channels(type,name),users!fk_conv_assignee(full_name,avatar_url)',
+    dbFilters,
+    options,
+  );
   const rows = rawRows.map((row) => ({
     ...row,
     channel_type: row.channels?.type ?? null,
@@ -275,7 +279,6 @@ export async function ingestInboundMessage({ channel, payload }) {
     conversationId: conversation.id,
     message: clientMessage,
   });
-  broadcastInboundMessage(channel.workspace_id, clientMessage).catch(() => {});
 
   return { conversation, message: messageRow, duplicate: false };
 }
@@ -412,6 +415,15 @@ export async function sendMessageToConversation({
   }
 
   // 3. Record the result + first-response metrics.
+  const deliveredStatus = delivery?.status ?? 'sent';
+  const deliveredExternalId = delivery?.externalId ?? queued.external_id ?? null;
+  const deliveredAt = new Date().toISOString();
+  await updateRows('messages', {
+    status: deliveredStatus,
+    external_id: deliveredExternalId,
+    error_message: null,
+    delivered_at: deliveredAt,
+  }, { id: queued.id });
   const delivered = await selectOne('messages', '*', { id: queued.id });
   const latest = await getConversationById(conversation.id, conversation.workspace_id);
   const now = new Date();
@@ -428,7 +440,7 @@ export async function sendMessageToConversation({
 
   emitToWorkspace(conversation.workspace_id, EVENTS.MESSAGE_NEW, {
     conversationId: conversation.id,
-    message: mapMessage({ ...delivered, external_id: delivery?.externalId ?? delivered.external_id, status: delivery?.status ?? delivered.status }),
+    message: mapMessage(delivered),
   });
 
   log.info(
@@ -438,13 +450,13 @@ export async function sendMessageToConversation({
       channelType: channel.type,
       conversationId: conversation.id,
       messageId: queued.id,
-      externalMessageId: delivery?.externalId ?? null,
-      status: delivery?.status ?? delivered.status,
+      externalMessageId: deliveredExternalId,
+      status: deliveredStatus,
     },
     'Outbound message sent',
   );
 
-  return mapMessage({ ...delivered, external_id: delivery?.externalId ?? delivered.external_id, status: delivery?.status ?? delivered.status });
+  return mapMessage(delivered);
 }
 
 // ===========================================================================

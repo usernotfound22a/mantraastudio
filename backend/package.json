@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "SocialHub - AI-Assisted Omnichannel Inbox. Express + Socket.IO + Supabase API.",
+  "description": "SocialHub - AI-Assisted Omnichannel Inbox. Express + Socket.IO + self-hosted PostgreSQL.",
   "main": "src/server.js",
   "engines": {
     "node": ">=20"
@@ -12,9 +12,9 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "test": "node --test",
-    "db:migrate": "node scripts/migrate.js && npx supabase migration up --local",
-    "db:check-schema": "node scripts/migrate.js",
-    "db:reset": "node scripts/migrate.js && npx supabase db reset",
+    "db:migrate": "node scripts/migrate.js",
+    "db:check-schema": "node scripts/migrate.js --check",
+    "db:reset": "node scripts/migrate.js --fresh",
     "check": "node scripts/check-env.js",
     "routes": "node scripts/routes.js",
     "verify:analytics": "node scripts/verify-analytics.js",
@@ -24,7 +24,6 @@
     "verify:meta-config": "node scripts/verify-meta-config.mjs"
   },
   "dependencies": {
-    "@supabase/supabase-js": "2.100.0",
     "axios": "^1.7.9",
     "bcryptjs": "^2.4.3",
     "compression": "^1.7.5",
@@ -37,6 +36,7 @@
     "multer": "^2.0.1",
     "openai": "^4.77.0",
     "pdfkit": "^0.15.1",
+    "pg": "^8.13.1",
     "pino": "^9.6.0",
     "pino-http": "^10.4.0",
     "socket.io": "^4.8.1",

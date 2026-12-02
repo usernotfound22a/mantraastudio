@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { authenticate, loadWorkspace, requireRole } from '../../middleware/auth.js';
 import { queryOf, validate } from '../../middleware/validate.js';
 import { asyncHandler, AppError } from '../../middleware/error.js';
-import { updateRows } from '../../db/supabase.js';
+import { updateRows } from '../../db/database.js';
 import {
   listChannelsForWorkspace,
   getChannelById,

@@ -24,7 +24,7 @@ import { z } from 'zod';
 import { asyncHandler } from '../../middleware/error.js';
 import { queryOf, validate } from '../../middleware/validate.js';
 import { authenticateApiKeyMiddleware, requireApiScope } from '../../middleware/apiAuth.js';
-import { selectOne, selectRows, updateRows } from '../../db/supabase.js';
+import { selectOne, selectRows, updateRows } from '../../db/database.js';
 import { mapMessage } from '../../services/conversation.service.js';
 import { createAdapterForChannel } from '../../adapters/factory.js';
 
@@ -52,7 +52,7 @@ router.get(
   requireApiScope('conversations:read'),
   validate({
     query: z.object({
-      status: z.enum(['open', 'pending', 'resolved', 'all']).default('open'),
+      status: z.enum(['open', 'pending', 'closed', 'resolved', 'all']).default('open'),
       limit: z.coerce.number().int().positive().max(100).default(25),
       cursor: z.coerce.number().int().positive().optional(),
     }),
@@ -61,7 +61,7 @@ router.get(
     const { status, limit, cursor } = req.validatedQuery ?? req.query;
 
     const filters = { workspace_id: req.workspaceId };
-    if (status !== 'all') filters.status = status;
+    if (status !== 'all') filters.status = status === 'resolved' ? 'closed' : status;
     const rows = await selectRows('conversations', '*', filters, {
       ...(cursor ? { lt: { id: cursor } } : {}),
       order: [{ column: 'id', ascending: false }],
@@ -104,7 +104,7 @@ router.patch(
   validate({
     params: z.object({ id: z.coerce.number().int().positive() }),
     body: z.object({
-      status: z.enum(['open', 'pending', 'resolved']).optional(),
+      status: z.enum(['open', 'pending', 'closed', 'resolved']).optional(),
       assigneeId: z.union([z.coerce.number().int().positive(), z.null()]).optional(),
     }),
   }),
@@ -121,9 +121,10 @@ router.patch(
     }
 
     if (status) {
+      const normalizedStatus = status === 'resolved' ? 'closed' : status;
       await updateRows('conversations', {
-        status,
-        resolved_at: status === 'resolved' ? new Date().toISOString() : null,
+        status: normalizedStatus,
+        resolved_at: normalizedStatus === 'closed' ? new Date().toISOString() : null,
       }, { id: req.params.id, workspace_id: req.workspaceId });
     }
     if (assigneeId !== undefined) {
@@ -269,7 +270,7 @@ router.get(
     const totals = rows.reduce((acc, row) => {
       acc.total += 1;
       if (row.status === 'open') acc.open += 1;
-      if (row.status === 'resolved') acc.resolved += 1;
+      if (row.status === 'closed') acc.resolved += 1;
       if (row.first_response_seconds != null) {
         acc.responseSum += Number(row.first_response_seconds);
         acc.responseCount += 1;

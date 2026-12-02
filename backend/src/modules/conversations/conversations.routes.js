@@ -28,7 +28,7 @@ import {
   setAiHandover,
   mapConversationSummary,
 } from '../../services/conversation.service.js';
-import { selectAllRows } from '../../db/supabase.js';
+import { selectAllRows } from '../../db/database.js';
 import { syncMetaInboxesForWorkspace } from '../../services/meta-inbox-sync.service.js';
 import messageRoutes from '../messages/messages.routes.js';
 import noteRoutes from '../notes/notes.routes.js';
@@ -45,10 +45,14 @@ const idParam = z.object({ conversationId: z.coerce.number().int().positive() })
  * that does not exist.
  */
 async function loadConversation(req, res, next) {
-  const conversation = await getConversationById(req.params.conversationId, req.workspace.id);
-  if (!conversation) throw AppError.notFound('Conversation not found');
-  req.conversation = conversation;
-  next();
+  try {
+    const conversation = await getConversationById(req.params.conversationId, req.workspace.id);
+    if (!conversation) throw AppError.notFound('Conversation not found');
+    req.conversation = conversation;
+    next();
+  } catch (error) {
+    next(error);
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -11,11 +11,11 @@ const { loadAiPlugins } = await import('../src/plugins/ai.loader.js');
 const { createApp } = await import('../src/app.js');
 const {
   deleteRows,
-  getAdminClient,
+  getAdminDb,
   insertRow,
   selectOne,
-  withSupabaseClient,
-} = await import('../src/db/supabase.js');
+  withDbContext,
+} = await import('../src/db/database.js');
 const { createChannel } = await import('../src/services/channels.service.js');
 const { closeSocket, initSocket } = await import('../src/services/socket.service.js');
 
@@ -29,7 +29,7 @@ let workspaceId = null;
 let server = null;
 const channels = [];
 
-await withSupabaseClient(getAdminClient(), async () => {
+await withDbContext(getAdminDb(), async () => {
 try {
   await ensureAdaptersLoaded();
   await loadAiPlugins();

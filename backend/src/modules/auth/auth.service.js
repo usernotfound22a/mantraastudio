@@ -1,17 +1,14 @@
-import {
-  createUserClient,
-  getSupabaseClient,
-  getAdminClient,
-  withSupabaseClient,
-  callRpc,
-  selectOne,
-  updateRows,
-} from '../../db/supabase.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { env } from '../../config/env.js';
 import { AppError } from '../../middleware/error.js';
 import { childLogger } from '../../config/logger.js';
 import { listMembershipsForUser } from '../../services/membership.service.js';
+import { callRpc, insertRow, selectOne, updateRows } from '../../db/database.js';
 
 const log = childLogger('auth');
+const googleStates = new Set();
 
 export const publicUser = (user) => ({
   id: user.id,
@@ -35,134 +32,136 @@ export function mapMembership(row) {
   };
 }
 
-async function profileForAuthUser(authUser) {
-  let profile = await selectOne('users', '*', { auth_user_id: authUser.id });
-  if (!profile) {
-    const fullName = authUser.user_metadata?.full_name?.trim()
-      || authUser.email?.split('@')[0]
-      || 'SocialHub user';
-    const workspaceName = authUser.user_metadata?.workspace_name?.trim()
-      || `${fullName}'s workspace`;
-    await callRpc('bootstrap_workspace', {
-      p_full_name: fullName,
-      p_workspace_name: workspaceName,
-    });
-    profile = await selectOne('users', '*', { auth_user_id: authUser.id });
-  }
-  if (!profile) throw AppError.unauthorized('Account profile is not ready');
-  if (profile.status === 'disabled') throw AppError.forbidden('This account is disabled');
-  return profile;
+function ttlToSeconds(ttl) {
+  const match = String(ttl).match(/^(\d+)(s|m|h|d)$/);
+  if (!match) return 7 * 24 * 3600;
+  const value = Number(match[1]);
+  return value * { s: 1, m: 60, h: 3600, d: 86_400 }[match[2]];
 }
 
-function sessionTokens(session) {
-  return {
-    accessToken: session.access_token,
-    refreshToken: session.refresh_token,
-  };
+function hashToken(token) {
+  return createHash('sha256').update(token).digest('hex');
 }
 
-function authError(error, fallback) {
-  if (error?.status === 400 || error?.status === 401) {
-    return AppError.unauthorized(fallback);
+async function issueTokens(user) {
+  const authUserId = user.auth_user_id ?? randomUUID();
+  if (!user.auth_user_id) {
+    await updateRows('users', { auth_user_id: authUserId }, { id: user.id });
+    user.auth_user_id = authUserId;
   }
-  if (error?.status === 422) return AppError.conflict(error.message);
-  if (error?.status === 429) return AppError.tooManyRequests('Too many attempts. Please try again shortly.');
-  if (error?.status >= 500) {
-    return AppError.serviceUnavailable('Authentication service is unavailable. Please try again.');
-  }
-  return error ?? AppError.unauthorized(fallback);
-}
 
-/** Create a Supabase Auth account and atomically bootstrap its first workspace. */
-export async function register({ email, password, fullName, workspaceName }) {
-  const adminClient = getAdminClient();
-  const { data, error } = await adminClient.auth.admin.createUser({
-    email,
-    password,
-    email_confirm: true,
-    user_metadata: { full_name: fullName, workspace_name: workspaceName },
+  const accessToken = jwt.sign({ sub: authUserId, email: user.email }, env.JWT_SECRET, {
+    expiresIn: env.JWT_ACCESS_TTL,
   });
-  if (error) throw authError(error, 'Could not create an account');
-  if (!data.user) throw AppError.badRequest('Could not create an account');
-
-  const { data: signInData, error: signInError } = await createUserClient().auth.signInWithPassword({
-    email,
-    password,
+  const refreshToken = randomBytes(32).toString('hex');
+  await insertRow('refresh_tokens', {
+    user_id: user.id,
+    token_hash: hashToken(refreshToken),
+    expires_at: new Date(Date.now() + ttlToSeconds(env.JWT_REFRESH_TTL) * 1000).toISOString(),
   });
-  if (signInError || !signInData?.session || !signInData?.user) {
-    throw authError(signInError, 'Could not create an account');
-  }
+  return { accessToken, refreshToken };
+}
 
-  const sessionClient = createUserClient(signInData.session.access_token);
-  const profile = await withSupabaseClient(sessionClient, () =>
-    profileForAuthUser(signInData.user),
-  );
-  const memberships = await withSupabaseClient(sessionClient, () =>
-    listMembershipsForUser(profile.id),
-  );
-
-  log.info({ userId: profile.id }, 'New account registered');
+async function sessionForUser(user) {
+  const tokens = await issueTokens(user);
+  const memberships = await listMembershipsForUser(user.id);
   return {
-    user: publicUser(profile),
+    user: publicUser(user),
     workspaces: memberships.map(mapMembership),
-    tokens: sessionTokens(signInData.session),
+    tokens,
   };
 }
 
-/** Authenticate with Supabase Auth; the API never handles password hashes. */
-/** Complete a Supabase OAuth (e.g. Google) sign-in using the caller's access token. */
-export async function completeOAuth(accessToken) {
-  const client = createUserClient(accessToken);
-  const { data, error } = await client.auth.getUser(accessToken);
-  if (error || !data?.user) throw AppError.unauthorized('Invalid or expired access token');
-  const scopedClient = createUserClient(accessToken);
-  const profile = await withSupabaseClient(scopedClient, () => profileForAuthUser(data.user));
-  const memberships = await withSupabaseClient(scopedClient, () =>
-    listMembershipsForUser(profile.id),
+export async function verifyAccessToken(token) {
+  let payload;
+  try {
+    payload = jwt.verify(token, env.JWT_SECRET);
+  } catch {
+    throw AppError.unauthorized('Invalid or expired access token');
+  }
+  if (!payload?.sub) throw AppError.unauthorized('Invalid access token');
+  const profile = await selectOne('users', '*', { auth_user_id: payload.sub });
+  if (!profile) throw AppError.unauthorized('Account profile is not ready');
+  if (profile.status === 'disabled') throw AppError.forbidden('Account is disabled');
+  return {
+    authUser: { id: payload.sub, email: profile.email },
+    profile,
+  };
+}
+
+export async function register({ email, password, fullName, workspaceName }) {
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const existing = await selectOne('users', 'id', { email: normalizedEmail });
+  if (existing) throw AppError.conflict('An account with that email already exists');
+
+  const passwordHash = await bcrypt.hash(password, env.BCRYPT_ROUNDS);
+  const authUserId = randomUUID();
+  let user;
+  try {
+    user = await insertRow('users', {
+      auth_user_id: authUserId,
+      email: normalizedEmail,
+      password_hash: passwordHash,
+      full_name: fullName,
+      email_verified_at: new Date().toISOString(),
+    });
+  } catch (error) {
+    if (error?.code === '23505') throw AppError.conflict('An account with that email already exists');
+    throw error;
+  }
+
+  await callRpc('bootstrap_workspace', {
+    p_full_name: fullName,
+    p_workspace_name: workspaceName || `${fullName}'s workspace`,
+    p_auth_user_id: authUserId,
+    p_email: normalizedEmail,
+  });
+  const profile = await selectOne('users', '*', { id: user.id });
+  log.info({ userId: profile.id }, 'New account registered');
+  return sessionForUser(profile);
+}
+
+export async function login({ email, password }) {
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const user = await selectOne('users', '*', { email: normalizedEmail });
+  if (!user?.password_hash || !(await bcrypt.compare(password, user.password_hash))) {
+    throw AppError.unauthorized('Incorrect email or password');
+  }
+  if (user.status === 'disabled') throw AppError.forbidden('Account is disabled');
+  await updateRows('users', { last_login_at: new Date().toISOString() }, { id: user.id });
+  return sessionForUser(user);
+}
+
+export async function refresh(refreshToken) {
+  if (!refreshToken) throw AppError.unauthorized('Session has expired. Please sign in again.');
+  const row = await selectOne(
+    'refresh_tokens',
+    'id,user_id,expires_at,revoked_at',
+    { token_hash: hashToken(refreshToken) },
   );
+  if (!row || row.revoked_at || new Date(row.expires_at) <= new Date()) {
+    throw AppError.unauthorized('Session has expired. Please sign in again.');
+  }
+  await updateRows('refresh_tokens', { revoked_at: new Date().toISOString() }, { id: row.id });
+  const user = await selectOne('users', '*', { id: row.user_id });
+  if (!user || user.status === 'disabled') throw AppError.unauthorized('Account is not available');
+  const tokens = await issueTokens(user);
+  const memberships = await listMembershipsForUser(user.id);
+  return {
+    user: publicUser(user),
+    workspaces: memberships.map(mapMembership),
+    ...tokens,
+  };
+}
+
+/** Kept for clients that already hold one of our own access tokens. */
+export async function completeOAuth(accessToken) {
+  const { profile } = await verifyAccessToken(accessToken);
+  const memberships = await listMembershipsForUser(profile.id);
   return {
     user: publicUser(profile),
     workspaces: memberships.map(mapMembership),
     tokens: { accessToken, refreshToken: null },
-  };
-}
-
-export async function login({ email, password }) {
-  const client = createUserClient();
-  const { data, error } = await client.auth.signInWithPassword({ email, password });
-  if (error || !data.session || !data.user) {
-    throw authError(error, 'Incorrect email or password');
-  }
-  const scopedClient = createUserClient(data.session.access_token);
-  const profile = await withSupabaseClient(scopedClient, () => profileForAuthUser(data.user));
-  await withSupabaseClient(scopedClient, () =>
-    updateRows('users', { last_login_at: new Date().toISOString() }, { id: profile.id }),
-  );
-  const memberships = await withSupabaseClient(scopedClient, () =>
-    listMembershipsForUser(profile.id),
-  );
-  return {
-    user: publicUser(profile),
-    workspaces: memberships.map(mapMembership),
-    tokens: sessionTokens(data.session),
-  };
-}
-
-export async function refresh(refreshToken) {
-  const client = createUserClient();
-  const { data, error } = await client.auth.refreshSession({ refresh_token: refreshToken });
-  if (error || !data.session || !data.user) {
-    throw AppError.unauthorized('Session has expired. Please sign in again.');
-  }
-  const scopedClient = createUserClient(data.session.access_token);
-  const profile = await withSupabaseClient(scopedClient, () => profileForAuthUser(data.user));
-  const memberships = await withSupabaseClient(scopedClient, () =>
-    listMembershipsForUser(profile.id),
-  );
-  return {
-    user: publicUser(profile),
-    workspaces: memberships.map(mapMembership),
-    ...sessionTokens(data.session),
   };
 }
 
@@ -183,21 +182,115 @@ export async function updateProfile(userId, { fullName, avatarUrl, jobTitle, pho
 }
 
 export async function changePassword(userId, { currentPassword, newPassword }) {
-  const user = await selectOne('users', 'id,email', { id: userId });
+  const user = await selectOne('users', 'id,email,password_hash', { id: userId });
   if (!user) throw AppError.notFound('User not found');
-  const client = getSupabaseClient();
-  const { error: verifyError } = await createUserClient().auth.signInWithPassword({
-    email: user.email,
-    password: currentPassword,
+  if (!user.password_hash || !(await bcrypt.compare(currentPassword, user.password_hash))) {
+    throw AppError.unauthorized('Current password is incorrect');
+  }
+  await updateRows('users', { password_hash: await bcrypt.hash(newPassword, env.BCRYPT_ROUNDS) }, { id: userId });
+  await updateRows('refresh_tokens', { revoked_at: new Date().toISOString() }, {
+    user_id: userId,
+    revoked_at: null,
   });
-  if (verifyError) throw AppError.unauthorized('Current password is incorrect');
-  const { error } = await client.auth.updateUser({ password: newPassword });
-  if (error) throw error;
   return { changed: true };
 }
 
-export async function logout() {
-  const { error } = await getSupabaseClient().auth.signOut();
-  if (error) throw error;
+export async function logout(userId) {
+  if (userId) {
+    await updateRows('refresh_tokens', { revoked_at: new Date().toISOString() }, {
+      user_id: userId,
+      revoked_at: null,
+    });
+  }
   return { success: true };
+}
+
+function assertGoogleConfig() {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI) {
+    throw AppError.serviceUnavailable(
+      'Google sign-in is not configured. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI.',
+    );
+  }
+}
+
+export function getGoogleAuthUrl() {
+  assertGoogleConfig();
+  const state = jwt.sign({ nonce: randomBytes(16).toString('hex') }, env.JWT_SECRET, { expiresIn: '10m' });
+  googleStates.add(state);
+  setTimeout(() => googleStates.delete(state), 10 * 60 * 1000).unref?.();
+  const params = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID,
+    redirect_uri: env.GOOGLE_REDIRECT_URI,
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    prompt: 'select_account',
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+async function fetchGoogleProfile(code) {
+  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      code,
+      grant_type: 'authorization_code',
+      redirect_uri: env.GOOGLE_REDIRECT_URI,
+    }),
+  });
+  if (!tokenResponse.ok) throw AppError.unauthorized('Google authorization code was rejected');
+  const tokenPayload = await tokenResponse.json();
+  const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { authorization: `Bearer ${tokenPayload.access_token}` },
+  });
+  if (!profileResponse.ok) throw AppError.unauthorized('Could not read the Google profile');
+  return profileResponse.json();
+}
+
+async function findOrCreateGoogleUser(profile) {
+  if (!profile?.email || profile.email_verified === false) {
+    throw AppError.unauthorized('A verified Google email is required');
+  }
+  const email = profile.email.toLowerCase();
+  let user = await selectOne('users', '*', { google_sub: profile.sub });
+  if (!user) user = await selectOne('users', '*', { email });
+  if (user) {
+    if (!user.google_sub) await updateRows('users', { google_sub: profile.sub }, { id: user.id });
+    return user;
+  }
+
+  const authUserId = randomUUID();
+  const fullName = profile.name?.trim() || email.split('@')[0] || 'SocialHub user';
+  const created = await insertRow('users', {
+    auth_user_id: authUserId,
+    google_sub: profile.sub,
+    email,
+    full_name: fullName,
+    avatar_url: profile.picture ?? null,
+    email_verified_at: new Date().toISOString(),
+  });
+  await callRpc('bootstrap_workspace', {
+    p_full_name: fullName,
+    p_workspace_name: `${fullName}'s workspace`,
+    p_auth_user_id: authUserId,
+    p_email: email,
+  });
+  return selectOne('users', '*', { id: created.id });
+}
+
+export async function completeGoogleLogin(code, state) {
+  assertGoogleConfig();
+  if (!googleStates.has(state)) throw AppError.unauthorized('Invalid Google sign-in state');
+  googleStates.delete(state);
+  try {
+    jwt.verify(state, env.JWT_SECRET);
+  } catch {
+    throw AppError.unauthorized('Expired Google sign-in state');
+  }
+  const profile = await fetchGoogleProfile(code);
+  const user = await findOrCreateGoogleUser(profile);
+  return sessionForUser(user);
 }

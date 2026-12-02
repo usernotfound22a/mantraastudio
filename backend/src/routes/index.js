@@ -7,7 +7,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../middleware/error.js';
 import { childLogger } from '../config/logger.js';
-import { pingSupabase } from '../db/supabase.js';
+import { pingDatabase } from '../db/database.js';
 import authRoutes from '../modules/auth/auth.routes.js';
 import workspaceRoutes from '../modules/workspaces/workspaces.routes.js';
 import channelRoutes from '../modules/channels/channels.routes.js';
@@ -25,7 +25,7 @@ const log = childLogger('meta-deauthorize');
 
 /**
  * GET /api/health
- * Liveness + readiness in one: 200 only when Supabase answers, so a load
+ * Liveness + readiness in one: 200 only when PostgreSQL answers, so a load
  * balancer / demo grader can tell the difference between "up" and "usable".
  */
 router.get(
@@ -34,7 +34,7 @@ router.get(
     const startedAt = Date.now();
     let database = 'up';
     try {
-      await pingSupabase();
+      await pingDatabase();
     } catch {
       database = 'down';
     }

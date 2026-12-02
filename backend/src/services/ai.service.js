@@ -22,7 +22,7 @@
  */
 import { env } from '../config/env.js';
 import { childLogger } from '../config/logger.js';
-import { selectRows, updateRows, callRpc } from '../db/supabase.js';
+import { selectRows, updateRows, callRpc } from '../db/database.js';
 import { searchFaqs, recordFaqMatch, recordFaqMiss, recordUnansweredQuestion } from './faq.service.js';
 import { sendMessageToConversation } from './conversation.service.js';
 import { assertAiQuotaAvailable, incrementUsage } from './subscription.service.js';
@@ -382,7 +382,7 @@ async function deliver({
     metadata: { faqId, confidence, trigger: reason },
   });
 
-  await incrementUsage(conversation.workspace_id, { messages: 1, aiReplies: 1 });
+  await incrementUsage(conversation.workspace_id, { aiReplies: 1 });
   log.info(
     { conversationId: conversation.id, reason, confidence, messageId: sent.id },
     'AI replied',

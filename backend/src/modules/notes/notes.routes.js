@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { authenticate, loadWorkspace, requireRole } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, AppError } from '../../middleware/error.js';
-import { getSupabaseClient, selectRows, selectOne, insertRow, updateRows, deleteRows } from '../../db/supabase.js';
+import { selectRows, selectOne, insertRow, updateRows, deleteRows } from '../../db/database.js';
 import { emitToConversation } from '../../services/socket.service.js';
 import { EVENTS } from '../../services/events.js';
 
@@ -58,12 +58,8 @@ const mapNote = (note) => ({
 });
 
 async function selectNoteWithAuthor(id) {
-  const { data, error } = await getSupabaseClient()
-    .from('notes')
-    .select('*,users(full_name,avatar_url)')
-    .eq('id', id)
-    .single();
-  if (error) throw error;
+  const data = await selectOne('notes', '*,users(full_name,avatar_url)', { id });
+  if (!data) return null;
   return {
     ...data,
     author_name: data.users?.full_name ?? null,

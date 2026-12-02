@@ -5,7 +5,7 @@
  * encrypted platform tokens separately from the inbox channel rows, without
  * shuffling the present support-focused channel schema.
  */
-import { selectRows, selectOne, insertRow, updateRows } from '../db/supabase.js';
+import { selectRows, selectOne, insertRow, updateRows } from '../db/database.js';
 import { AppError } from '../middleware/error.js';
 import { decryptSecret, encryptSecret } from './crypto.service.js';
 

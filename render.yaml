@@ -11,11 +11,15 @@ services:
         value: production
       - key: CORS_ORIGINS
         sync: false
-      - key: SUPABASE_URL
+      - key: DATABASE_URL
         sync: false
-      - key: SUPABASE_PUBLISHABLE_KEY
+      - key: DATABASE_SSL
         sync: false
-      - key: SUPABASE_SECRET_KEY
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
         sync: false
       - key: JWT_SECRET
         sync: false
@@ -34,10 +38,6 @@ services:
       - key: VITE_API_URL
         sync: false
       - key: VITE_SOCKET_URL
-        sync: false
-      - key: VITE_SUPABASE_URL
-        sync: false
-      - key: VITE_SUPABASE_PUBLISHABLE_KEY
         sync: false
     routes:
       - type: rewrite

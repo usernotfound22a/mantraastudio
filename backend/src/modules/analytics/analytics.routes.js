@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { authenticate, loadWorkspace, requireRole } from '../../middleware/auth.js';
 import { validate, queryOf } from '../../middleware/validate.js';
 import { asyncHandler } from '../../middleware/error.js';
-import { selectAllRows } from '../../db/supabase.js';
+import { selectAllRows } from '../../db/database.js';
 import {
   RANGES,
   resolveRange,

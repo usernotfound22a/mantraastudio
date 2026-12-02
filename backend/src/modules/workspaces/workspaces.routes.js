@@ -12,7 +12,7 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { selectRows, selectOne, updateRows, insertRow, deleteRows, callRpc } from '../../db/supabase.js';
+import { selectRows, selectOne, updateRows, insertRow, deleteRows, callRpc } from '../../db/database.js';
 import { childLogger } from '../../config/logger.js';
 import { AppError, asyncHandler } from '../../middleware/error.js';
 import { validate } from '../../middleware/validate.js';
@@ -114,11 +114,13 @@ router.post(
     const result = await callRpc('bootstrap_workspace', {
       p_full_name: req.user.full_name,
       p_workspace_name: name,
+      p_auth_user_id: req.authUser.id,
+      p_email: req.user.email,
     });
     const workspace = await selectOne('workspaces', '*', { slug: result.workspace.slug });
 
-    log.info({ workspaceId: workspace.id, userId: req.user.id }, 'Workspace created');
-    res.status(201).json({ workspace: { ...mapMembership({ ...workspace, role: 'owner' }) } });
+    log.info({ workspaceId: workspace.id, userId: req.user.id }, 'Workspace bootstrapped');
+    res.status(201).json({ workspace: { ...mapMembership({ ...workspace, role: result.workspace.role ?? 'owner' }) } });
   }),
 );
 
@@ -136,7 +138,11 @@ router.post(
     if (!ALLOW_ANYONE_TO_JOIN && !inviteCode) {
       throw AppError.forbidden('This workspace requires an invite code');
     }
-    const workspace = await callRpc('join_workspace', { p_slug: slug, p_invite_code: inviteCode ?? null });
+    const workspace = await callRpc('join_workspace', {
+      p_slug: slug,
+      p_invite_code: inviteCode ?? null,
+      p_user_id: req.user.id,
+    });
 
     log.info({ workspaceId: workspace.id, userId: req.user.id }, 'User joined workspace');
     res.json({ workspace: mapMembership({ ...workspace, role: 'agent' }) });

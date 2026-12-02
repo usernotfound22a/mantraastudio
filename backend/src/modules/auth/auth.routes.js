@@ -4,6 +4,7 @@
  * Mounted at /api/auth
  */
 import { Router } from 'express';
+import { env } from '../../config/env.js';
 import { asyncHandler, AppError } from '../../middleware/error.js';
 import { authenticate } from '../../middleware/auth.js';
 import { authLimiter } from '../../middleware/rateLimit.js';
@@ -30,7 +31,33 @@ router.post(
   }),
 );
 
-/** POST /api/auth/oauth -> complete a Supabase OAuth sign-in with a bearer token */
+/** GET /api/auth/google -> start the Google OAuth redirect flow */
+router.get(
+  '/google',
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    res.redirect(authService.getGoogleAuthUrl());
+  }),
+);
+
+/** GET /api/auth/google/callback -> exchange the code and redirect with app tokens */
+router.get(
+  '/google/callback',
+  authLimiter,
+  asyncHandler(async (req, res) => {
+    const { code, state, error } = req.query;
+    if (error) throw AppError.unauthorized(String(error));
+    if (!code || !state) throw AppError.badRequest('Missing Google OAuth code or state');
+    const result = await authService.completeGoogleLogin(String(code), String(state));
+    const params = new URLSearchParams({
+      accessToken: result.tokens.accessToken,
+      refreshToken: result.tokens.refreshToken,
+    });
+    res.redirect(`${env.FRONTEND_URL}/auth/callback?${params.toString()}`);
+  }),
+);
+
+/** POST /api/auth/oauth -> complete a sign-in with one of our own access tokens */
 router.post(
   '/oauth',
   authLimiter,
@@ -101,7 +128,7 @@ router.post(
   '/logout',
   authenticate,
   asyncHandler(async (req, res) => {
-    await authService.logout();
+    await authService.logout(req.user.id);
     req.log.info({ userId: req.user.id }, 'User logged out');
     res.json({ success: true });
   }),

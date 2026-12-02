@@ -2,7 +2,7 @@
  * Server entry point.
  *
  * Responsibilities, in order:
- *   1. verify Supabase is reachable (fail fast with an actionable message)
+ *   1. verify PostgreSQL is reachable (fail fast with an actionable message)
  *   2. start the HTTP server
  *   3. attach Socket.IO
  *   4. handle SIGINT/SIGTERM gracefully (stop accepting, close sockets, close DB)
@@ -11,7 +11,7 @@ import http from 'node:http';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { createApp } from './app.js';
-import { pingSupabase } from './db/supabase.js';
+import { closeDatabase, pingDatabase } from './db/database.js';
 import { initSocket, closeSocket } from './services/socket.service.js';
 import { startWebhookWorker, stopWebhookWorker } from './services/webhook.service.js';
 import { ensureAdaptersLoaded } from './adapters/factory.js';
@@ -27,19 +27,19 @@ async function start() {
   await ensureAdaptersLoaded();
   await loadAiPlugins();
 
-  // 1. Supabase pre-flight -------------------------------------------------
+  // 1. PostgreSQL pre-flight -----------------------------------------------
   try {
-    const latency = await pingSupabase();
+    const latency = await pingDatabase();
     logger.info(
       { latencyMs: latency },
-      'Supabase connection OK',
+      'PostgreSQL connection OK',
     );
   } catch (error) {
     logger.error(
       { code: error.code, message: error.message },
-      'Cannot reach Supabase - server not starting',
+      'Cannot reach PostgreSQL - server not starting',
     );
-    logger.error('Fix: set SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SECRET_KEY, then apply the Supabase migration');
+    logger.error('Fix: set DATABASE_URL, start the local Postgres container, and run npm run db:migrate');
     process.exit(1);
   }
 
@@ -94,6 +94,7 @@ async function start() {
       stopWebhookWorker();
       await closeSocket();
       await new Promise((resolve) => server.close(resolve));
+      await closeDatabase();
       logger.info('Shutdown complete');
       process.exit(0);
     } catch (error) {

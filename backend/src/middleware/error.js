@@ -74,7 +74,7 @@ export function notFoundHandler(req, res) {
   });
 }
 
-/** Maps Supabase/PostgREST, Auth, zod, and multer errors onto friendly AppErrors. */
+/** Maps PostgreSQL, JWT, zod, and multer errors onto friendly AppErrors. */
 function normalise(error) {
   if (error?.isOperational) return error;
 

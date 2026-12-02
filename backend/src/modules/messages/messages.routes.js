@@ -15,7 +15,7 @@ import { asyncHandler, AppError } from '../../middleware/error.js';
 import { getChannelById } from '../../services/channels.service.js';
 import { createAdapterForChannel } from '../../adapters/factory.js';
 import { sendMessageToConversation, mapMessage, getConversationById } from '../../services/conversation.service.js';
-import { getSupabaseClient, selectRows, selectOne, updateRows, upsertRow } from '../../db/supabase.js';
+import { selectRows, selectOne, updateRows, upsertRow } from '../../db/database.js';
 
 const router = Router({ mergeParams: true });
 
@@ -28,12 +28,8 @@ async function parentConversation(req) {
 }
 
 async function messageWithSender(id) {
-  const { data, error } = await getSupabaseClient()
-    .from('messages')
-    .select('*,users(full_name)')
-    .eq('id', id)
-    .single();
-  if (error) throw error;
+  const data = await selectOne('messages', '*,users(full_name)', { id });
+  if (!data) return null;
   return { ...data, sender_display_name: data.users?.full_name ?? null };
 }
 
@@ -53,10 +49,12 @@ router.get(
   }),
   asyncHandler(async (req, res) => {
     const { before, limit } = queryOf(req);
-    const conversationId = Number(req.params.conversationId);
+    const conversation = await parentConversation(req);
+    const conversationId = conversation.id;
 
     const rows = await selectRows('messages', '*,users(full_name)', {
       conversation_id: conversationId,
+      workspace_id: req.workspace.id,
     }, {
       ...(before ? { lt: { id: before } } : {}),
       order: [{ column: 'id', ascending: false }],
@@ -131,7 +129,7 @@ router.post(
       channel,
       body: text?.trim() ?? '',
       attachments,
-      sender: { id: req.user.id, name: req.user.full_name },
+      sender: { id: req.user.id, full_name: req.user.full_name },
       senderType: 'agent',
     });
 
@@ -159,12 +157,13 @@ router.post(
       workspace_id: req.workspace.id,
     });
     if (!message) throw AppError.notFound('Message not found');
-    if (message.status === 'sent') {
+    if (['sent', 'delivered', 'read'].includes(message.status)) {
       throw AppError.badRequest('That message was already delivered');
     }
 
     const conversation = await parentConversation(req);
     const channel = await getChannelById(conversation.channel_id);
+    if (!channel) throw AppError.notFound('Channel not found');
     const adapter = createAdapterForChannel(channel, req.workspace);
 
     try {
@@ -172,6 +171,8 @@ router.post(
         to: conversation.contact_external_id,
         body: message.body,
         attachments: message.attachments ?? [],
+        persistedMessage: message,
+        conversation,
       });
       await updateRows('messages', {
         status: result?.status ?? 'sent',

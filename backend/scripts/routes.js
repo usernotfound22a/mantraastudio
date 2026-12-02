@@ -123,7 +123,7 @@ const NO_AUTH_OK = [
   '/api/auth/register',
   '/api/auth/login',
   '/api/auth/refresh',
-  // The OAuth callback exchanges a Supabase token in the request body.
+  // The OAuth callback exchanges an app access token in the request body.
   '/api/auth/oauth',
   // Facebook redirects the browser here; a top-level navigation sends no
   // Authorization header, so the signed state token is the CSRF defence.

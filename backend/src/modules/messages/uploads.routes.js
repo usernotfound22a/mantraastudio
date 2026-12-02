@@ -4,7 +4,7 @@ import { authenticate, loadWorkspace, requireRole } from '../../middleware/auth.
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, AppError } from '../../middleware/error.js';
 import { findMembership } from '../../services/membership.service.js';
-import { selectOne, updateRows } from '../../db/supabase.js';
+import { selectOne, updateRows } from '../../db/database.js';
 
 const router = Router({ mergeParams: true });
 
@@ -100,11 +100,10 @@ router.patch(
     const conv = await selectOne('conversations', 'id', { id: req.params.id, workspace_id: workspaceId });
     if (!conv) throw AppError.notFound('Conversation not found');
 
-    const { aiSummary, aiLeadTags, aiIntent, aiResolved } = req.body;
+    const { aiSummary, aiLeadTags, aiResolved } = req.body;
     const changes = {};
     if (aiSummary !== undefined) changes.ai_summary = aiSummary;
     if (aiLeadTags !== undefined) changes.ai_lead_tags = aiLeadTags;
-    if (aiIntent !== undefined) changes.intent = aiIntent;
     if (aiResolved !== undefined) changes.ai_resolved = aiResolved ? 1 : 0;
     if (!Object.keys(changes).length) throw AppError.badRequest('No fields provided');
     await updateRows('conversations', changes, { id: conv.id });

@@ -22,14 +22,14 @@
 import crypto from 'node:crypto';
 import {
   deleteRows,
-  getAdminClient,
+  getAdminDb,
   insertRow,
   callRpc,
   selectOne,
   selectRows,
   updateRows,
-  withSupabaseClient,
-} from '../db/supabase.js';
+  withDbContext,
+} from '../db/database.js';
 import { env } from '../config/env.js';
 import { childLogger } from '../config/logger.js';
 import { AppError } from '../middleware/error.js';
@@ -321,7 +321,7 @@ const delivery = await selectOne('webhook_deliveries', '*', { id: deliveryId });
 
   /** Processes every delivery that is due now. */
   export async function processDueDeliveries(limit = 25) {
-    return withSupabaseClient(getAdminClient(), async () => {
+    return withDbContext(getAdminDb(), async () => {
     const due = await selectRows('webhook_deliveries', 'id', { status: 'pending' }, {
       order: [{ column: 'id', ascending: true }],
       limit,

@@ -1,4 +1,4 @@
-import { selectRows, selectOne } from '../db/supabase.js';
+import { selectRows, selectOne } from '../db/database.js';
 
 const roleOrder = { owner: 0, admin: 1, agent: 2 };
 

@@ -17,7 +17,8 @@
  * with the frontend.
  */
 import { Server } from 'socket.io';
-import { createUserClient, getAdminClient, withSupabaseClient, selectOne } from '../db/supabase.js';
+import { getAdminDb, withDbContext, selectOne } from '../db/database.js';
+import { verifyAccessToken } from '../modules/auth/auth.service.js';
 import { findMembership } from './membership.service.js';
 import { env } from '../config/env.js';
 import { childLogger } from '../config/logger.js';
@@ -53,24 +54,23 @@ export function initSocket(httpServer) {
       const { token, workspaceId } = socket.handshake.auth || {};
 
       if (!token) return next(new Error('Missing auth token'));
-      const client = createUserClient(token);
-      const { data: authData, error: authError } = await client.auth.getUser(token);
-      if (authError || !authData.user) return next(new Error('Invalid or expired auth token'));
-      const user = await withSupabaseClient(client, () =>
-        selectOne('users', 'id,email,full_name,avatar_url,status', {
-          auth_user_id: authData.user.id,
-          status: 'active',
-        }),
-      );
-      if (!user) return next(new Error('Unknown user'));
+      let authUser;
+      let user;
+      try {
+        ({ authUser, profile: user } = await verifyAccessToken(token));
+      } catch (error) {
+        return next(new Error(error.message || 'Invalid or expired auth token'));
+      }
+      if (!user || user.status !== 'active') return next(new Error('Unknown user'));
 
+      const userContext = { kind: 'user', authUserId: authUser.id, userId: user.id };
       socket.data.user = user;
-      socket.data.supabaseClient = client;
+      socket.data.dbContext = userContext;
 
       // A workspace in the handshake is optional: the client may connect first
       // and switch workspaces later with the `workspace:subscribe` event.
       if (workspaceId) {
-        const membership = await withSupabaseClient(client, () =>
+        const membership = await withDbContext(userContext, () =>
           findMembership(user.id, workspaceId),
         );
         if (!membership) return next(new Error('Not a member of that workspace'));
@@ -101,7 +101,7 @@ export function initSocket(httpServer) {
     socket.on('workspace:subscribe', async (payload, ack) => {
       const workspaceId = Number(payload?.workspaceId);
       try {
-        const membership = await withSupabaseClient(socket.data.supabaseClient, () =>
+        const membership = await withDbContext(socket.data.dbContext, () =>
           findMembership(user.id, workspaceId),
         );
         if (!membership) throw new Error('Not a member of that workspace');
@@ -133,7 +133,7 @@ export function initSocket(httpServer) {
       const workspaceId = socket.data.workspaceId;
       if (!conversationId || !workspaceId) return;
 
-      const conversation = await withSupabaseClient(socket.data.supabaseClient, () =>
+      const conversation = await withDbContext(socket.data.dbContext, () =>
         selectOne('conversations', 'id', { id: conversationId, workspace_id: workspaceId }),
       );
       if (!conversation) {
@@ -163,7 +163,7 @@ export function initSocket(httpServer) {
       const workspaceId = socket.data.workspaceId;
       if (!conversationId || !workspaceId) return;
 
-      const conversation = await withSupabaseClient(socket.data.supabaseClient, () =>
+      const conversation = await withDbContext(socket.data.dbContext, () =>
         selectOne('conversations', 'id', { id: conversationId, workspace_id: workspaceId }),
       );
       if (!conversation) return;
@@ -214,7 +214,7 @@ export function emitToWorkspace(workspaceId, event, payload) {
   // (webhook.service -> db, crypto; socket.service is imported by events).
   import('./webhook.service.js')
     .then(({ dispatchEvent }) =>
-      withSupabaseClient(getAdminClient(), () => dispatchEvent(workspaceId, event, payload)),
+      withDbContext(getAdminDb(), () => dispatchEvent(workspaceId, event, payload)),
     )
     .catch((err) => log.error({ err: err.message, event }, 'webhook dispatch failed'));
 }

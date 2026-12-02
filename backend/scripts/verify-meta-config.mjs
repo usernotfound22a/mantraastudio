@@ -1,5 +1,6 @@
+/** Verifies Meta credentials are encrypted at rest in the local PostgreSQL DB. */
 import crypto from 'node:crypto';
-import { getAdminClient, selectRows, withSupabaseClient } from '../src/db/supabase.js';
+import { deleteRows, getAdminDb, selectRows, withDbContext } from '../src/db/database.js';
 import { getMetaSettings, saveMetaSettings } from '../src/services/meta-settings.service.js';
 import { isEncrypted } from '../src/services/crypto.service.js';
 
@@ -11,7 +12,7 @@ const check = (label, passed) => {
   console.log(`  ${passed ? 'PASS' : 'FAIL'}  ${label}`);
 };
 
-await withSupabaseClient(getAdminClient(), async () => {
+await withDbContext(getAdminDb(), async () => {
 try {
   const existing = await selectRows('system_settings', 'setting_key', {}, { in: { setting_key: keys } });
   const current = getMetaSettings();
@@ -37,7 +38,7 @@ try {
   console.error(`  FAIL  Meta settings verification -> ${error.message}`);
 } finally {
   if (createdTestSettings) {
-    await getAdminClient().from('system_settings').delete().in('setting_key', keys);
+    await deleteRows('system_settings', { setting_key: keys });
   }
 }
 

@@ -1,0 +1,20 @@
+services:
+  socialhub-db:
+    image: postgres:16-alpine
+    container_name: socialhub-db
+    environment:
+      POSTGRES_USER: socialhub
+      POSTGRES_PASSWORD: socialhub
+      POSTGRES_DB: socialhub
+    ports:
+      - "5432:5432"
+    volumes:
+      - socialhub-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U socialhub -d socialhub"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  socialhub-pgdata:

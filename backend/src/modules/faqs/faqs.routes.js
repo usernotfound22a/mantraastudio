@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { authenticate, loadWorkspace, requireRole } from '../../middleware/auth.js';
 import { validate, queryOf } from '../../middleware/validate.js';
 import { asyncHandler, AppError } from '../../middleware/error.js';
-import { selectRows, selectOne, insertRow, updateRows, deleteRows } from '../../db/supabase.js';
+import { selectRows, selectOne, insertRow, updateRows, deleteRows } from '../../db/database.js';
 import { searchFaqs, listUnansweredQuestions } from '../../services/faq.service.js';
 import { emitToWorkspace } from '../../services/socket.service.js';
 import { EVENTS } from '../../services/events.js';

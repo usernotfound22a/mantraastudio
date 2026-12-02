@@ -15,7 +15,7 @@
 import Stripe from 'stripe';
 import axios from 'axios';
 import { env } from '../config/env.js';
-import { getAdminClient, selectOne, insertRow, updateRows, withSupabaseClient } from '../db/supabase.js';
+import { getAdminDb, selectOne, selectRows, insertRow, updateRows, withDbContext } from '../db/database.js';
 import { childLogger } from '../config/logger.js';
 import { AppError } from '../middleware/error.js';
 import { PLAN_CATALOG, stripePriceFor, purchasability, getSubscription, mapSubscription } from './subscription.service.js';
@@ -109,13 +109,17 @@ export async function billingSummary(workspaceId) {
   // mapSubscription already turns the stored counters into a usable shape,
   // including the percentage bars, so the screen needs no extra maths.
   const mapped = mapSubscription(subscription);
+  const members = await selectRows('workspace_members', 'id', {
+    workspace_id: workspaceId,
+    status: 'active',
+  });
   return {
     plan: PLAN_CATALOG[subscription.plan] ?? PLAN_CATALOG.free,
     subscription: mapped,
     usage: {
       messages: mapped.usage.messages,
       aiReplies: mapped.usage.aiReplies,
-      seats: { used: subscription.seats_used, limit: mapped.seats },
+      seats: { used: members.length, limit: mapped.seats },
     },
     billingEnabled: isBillingEnabled(),
   };
@@ -190,7 +194,7 @@ export async function handleWebhook(rawBody, signature) {
 
   log.info({ type: event.type, id: event.id }, 'Stripe webhook received');
 
-  await withSupabaseClient(getAdminClient(), async () => {
+  await withDbContext(getAdminDb(), async () => {
     switch (event.type) {
       case 'checkout.session.completed':
         await onCheckoutCompleted(event.data.object);
@@ -255,7 +259,7 @@ async function onSubscriptionChanged(subscription) {
   emitToWorkspace(workspaceId, EVENTS.SUBSCRIPTION_UPDATED, {
     plan: planId,
     status,
-    cancelAtPeriodEnd,
+    cancelAtPeriodEnd: Boolean(subscription.cancel_at_period_end),
     subscription: mapSubscription(fresh),
   });
 }
@@ -366,6 +370,7 @@ async function upsertSubscription({
 }) {
   const existing = await selectOne('subscriptions', '*', { workspace_id: workspaceId });
 
+  const plan = PLAN_CATALOG[planId] ?? PLAN_CATALOG.free;
   if (!existing) {
     await insertRow('subscriptions', {
       workspace_id: workspaceId,
@@ -375,9 +380,11 @@ async function upsertSubscription({
       stripe_subscription_id: stripeSubscriptionId,
       current_period_end: currentPeriodEnd,
       cancel_at_period_end: cancelAtPeriodEnd,
+      seats: plan.seats,
       messages_used: 0,
+      messages_limit: plan.messagesLimit,
       ai_replies_used: 0,
-      seats_used: 1,
+      ai_replies_limit: plan.aiRepliesLimit,
     });
     return;
   }
@@ -387,7 +394,14 @@ async function upsertSubscription({
     return;
   }
 
-  const changes = { plan: planId, status, cancel_at_period_end: cancelAtPeriodEnd };
+  const changes = {
+    plan: planId,
+    status,
+    cancel_at_period_end: cancelAtPeriodEnd,
+    seats: plan.seats,
+    messages_limit: plan.messagesLimit,
+    ai_replies_limit: plan.aiRepliesLimit,
+  };
   if (stripeCustomerId) changes.stripe_customer_id = stripeCustomerId;
   if (stripeSubscriptionId) changes.stripe_subscription_id = stripeSubscriptionId;
   if (currentPeriodEnd) changes.current_period_end = currentPeriodEnd;

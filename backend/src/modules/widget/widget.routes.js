@@ -23,7 +23,7 @@ import { z } from 'zod';
 import { queryOf, validate } from '../../middleware/validate.js';
 import { AppError, asyncHandler } from '../../middleware/error.js';
 import { publicLimiter } from '../../middleware/rateLimit.js';
-import { callRpc, selectOne } from '../../db/supabase.js';
+import { callRpc, selectOne } from '../../db/database.js';
 import { createAdapterForChannel } from '../../adapters/index.js';
 import { findWebsiteChannelByWidgetKey } from '../../services/channels.service.js';
 import { ingestInboundMessage, mapMessage } from '../../services/conversation.service.js';

@@ -1,6 +1,6 @@
 import { InstagramAdapter } from '../adapters/InstagramAdapter.js';
 import { MessengerAdapter } from '../adapters/MessengerAdapter.js';
-import { selectOne } from '../db/supabase.js';
+import { selectOne } from '../db/database.js';
 import { listChannelsForWorkspace } from './channels.service.js';
 import { ingestInboundMessage } from './conversation.service.js';
 import { maybeAutoReply } from './ai.service.js';

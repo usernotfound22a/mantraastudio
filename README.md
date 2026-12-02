@@ -5,16 +5,16 @@ AI-Assisted Omnichannel Inbox: manage Facebook Messenger, Instagram and a custom
 ## 1) Prerequisites
 
 - Node.js 20+ (this project uses ES modules)
-- A Supabase project (PostgreSQL database + Supabase Auth)
+- Docker (or a local PostgreSQL 16 server) for the database
 - npm 10+
 
-The backend uses Supabase Auth and `@supabase/supabase-js`; it does not connect through a PostgreSQL driver. Browser requests use the caller's Auth token and database RLS. Keep `SUPABASE_SECRET_KEY` server-only.
+The backend connects to a self-hosted PostgreSQL database through the `pg` driver. It issues custom signed JWTs, hashes passwords with bcrypt, enforces workspace authorization in middleware, and uses Socket.IO for realtime updates. Database credentials stay server-side.
 
 ## 2) Folder structure
 
 ```text
 socialhub/
-  backend/        Express + Socket.IO + Supabase API
+  backend/        Express + Socket.IO + self-hosted PostgreSQL
   frontend/       React + Vite + Tailwind dashboard
     widget/       Embeddable website chat (served by the API at /widget/*)
   docs/           Diagrams, report notes
@@ -35,23 +35,24 @@ customer embeds a single stable URL.
 
 2. Fill the required values in `backend/.env`:
 
-   - `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (the backend also accepts the existing `NEXT_PUBLIC_SUPABASE_*` names)
-   - `SUPABASE_SECRET_KEY` - server-only key for trusted webhooks/workers; never expose it to the frontend
-   - `JWT_SECRET` - used for OAuth state and encryption fallback; generate a random value of at least 32 characters
+   - `DATABASE_URL` - `postgresql://socialhub:socialhub@localhost:5432/socialhub` (matches `docker-compose.yml`)
+   - `JWT_SECRET` - at least 32 random characters; signs access tokens and OAuth state
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` - optional Google sign-in
    - `CORS_ORIGINS` - `http://localhost:5173` for the frontend
 
    Leave optional Meta/Stripe/OpenAI values blank for now (AI can run in offline mode).
 
-3. Validate and apply the checked-in Supabase migration locally
+3. Start PostgreSQL from the repository root, then apply the schema from `backend/`:
 
    ```bash
-   npx supabase start
+   docker compose up -d
+   cd backend
    npm run db:migrate
    ```
 
-   To apply to the fresh hosted project, authenticate and link the Supabase CLI, then run `npx supabase migration up --remote`. Review the migration before applying it.
+   The migration applies `src/db/schema.sql` followed by `src/db/functions.sql`. Use `npm run db:reset` to drop the app tables and recreate them.
 
-4. Register through the app. Supabase Auth creates the identity; the workspace bootstrap RPC creates the application profile, workspace, membership, and subscription.
+4. Register through the app. The backend hashes the password with bcrypt, creates the user, workspace, membership and subscription in PostgreSQL, and returns signed JWTs.
 
 5. Verify configuration and connectivity
 
@@ -69,29 +70,34 @@ customer embeds a single stable URL.
 
 API health: [http://localhost:4000/api/health](http://localhost:4000/api/health)
 
+### Auth and security
+
+Passwords are hashed with bcrypt, access tokens are signed JWTs, and refresh tokens are rotated on each refresh. Workspace membership and roles are checked in backend middleware (`authenticate`, `loadWorkspace`, `requireRole`) instead of database RLS, so every tenant route is auditable with `npm run routes`.
+
 ## 4) Scripts
 
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Start with auto-reload (development) |
 | `npm start` | Start in production mode |
-| `npm run db:check-schema` | Validate the checked-in schema, migration, and RLS coverage |
-| `npm run db:migrate` | Validate and apply migrations to the local Supabase stack |
-| `npm run db:reset` | Reset the local Supabase database and reapply migrations |
-| `npm run check` | Environment + Supabase connectivity + required table health check |
+| `npm run db:check-schema` | Validate that `schema.sql` and `functions.sql` contain the required tables and functions |
+| `npm run db:migrate` | Apply `schema.sql` and `functions.sql` to PostgreSQL with the `pg` driver |
+| `npm run db:reset` | Drop app tables in reverse dependency order and reapply the schema |
+| `npm run check` | Environment + PostgreSQL connectivity + required table health check |
 | `npm run routes` | Route/guard/event audit against the live router stack |
 | `npm run verify:analytics` | Run every analytics query against the real database |
 | `npm run verify:plugins` | Contract tests for the channel + AI plugin systems |
 | `npm run verify:api` | End-to-end public API + outbound webhook test (needs the API, a registered test user, and `DEMO_EMAIL`/`DEMO_PASSWORD`) |
-| `npm run verify:channels` | Inbound adapter round trip against the configured Supabase project |
+| `npm run verify:channels` | Inbound adapter round trip against the configured PostgreSQL database |
 
 ## 5) Architecture decisions (important)
 
 - **Adapter Pattern**: every channel (`website`, `messenger`, `instagram`) will be implemented as its own adapter extending `BaseAdapter`. Webhooks call the adapter factory — they must not contain channel-specific logic. (Part 5)
 - **Multi-tenancy**: every tenant-scoped query filters by `workspace_id` via `loadWorkspace` middleware. The `X-Workspace-Id` header is required for workspace routes.
-- **Supabase Auth**: Auth owns signup, login, refresh, and access-token validation; the backend maps Auth UUIDs to application profiles.
+- **Custom JWT auth**: the backend owns signup, login, refresh-token rotation and access-token signing, and maps token subjects to application profiles.
 - **ES modules**: The backend uses `"type": "module"` to match modern Node (and Vite). Use relative imports with `.js` (Node's ESM requires it).
-- **RLS-first data access**: dashboard requests forward the caller's Auth token. Narrow, purpose-specific RPCs handle atomic bootstrap, joins, widget access, and counters; there is no arbitrary SQL RPC.
+- **Backend authorization**: middleware checks workspace membership and roles on every tenant route; narrow, purpose-specific SQL functions handle atomic bootstrap, joins, widget access and counters. There is no database RLS or arbitrary SQL RPC.
+- **Socket.IO realtime**: workspace and conversation rooms push updates to the dashboard; the widget polls because it runs on third-party pages.
 - **Validation**: zod at the route boundary (`validate()` middleware). Handlers receive typed, normalised bodies/params/queries.
 - **Errors**: `AppError` + a single `errorHandler`. No `res.status(...).json(...)` for failures outside 404.
 
@@ -102,9 +108,9 @@ Implemented (foundation + adapter system):
 - [x] Folder structure
 - [x] `package.json` + scripts
 - [x] `.env.example`, `env.js`, `logger.js`
-- [x] `supabase.js` (user-scoped Supabase SDK client + trusted server client)
-- [x] `schema.sql` and checked-in Supabase migration (PostgreSQL schema + RLS)
-- [x] `migrate.js` schema validator, `check-env.js`, `routes.js` (route map **+ guard audit**)
+- [x] `database.js` (`pg` helpers with admin/user/API-key contexts)
+- [x] `schema.sql` and `functions.sql` (PostgreSQL schema + application functions)
+- [x] `migrate.js` schema validator/applier, `check-env.js`, `routes.js` (route map **+ guard audit**)
 - [x] Error middleware + validation
 - [x] Auth tokens + membership service
 - [x] Auth middleware (`authenticate`, `loadWorkspace`, `requireRole`)
